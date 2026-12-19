@@ -140,6 +140,7 @@ on:
           - "OnePlus-Pad2-MT6991-6.6.89 (A16)"
           - "OnePlus-Pad2-Pro-6.6.118 (A16)"
           - "OnePlus-Pad2-Pro-6.6.89 (A16)"
+          - "OnePlus-Pad2-SM8650-6.1.118 (A16)"
           - "OnePlus-Pad2-SM8650-6.1.141 (A16)"
           - "OnePlus-Pad3-MT6897-6.1.134 (A16)"
           - "OnePlus-Pad3-Pro-6.12.58 (A16)"
@@ -205,6 +206,16 @@ on:
         required: false
         type: string
         default: ''
+      enable_bbg:
+        description: '启用 BBG 基带保护'
+        required: false
+        type: boolean
+        default: false
+      enable_network_enhancement:
+        description: '启用网络增强（BBR/BBRv3、qdisc、IPSet + IPv6 NAT、TTL）'
+        required: false
+        type: boolean
+        default: false
       use_rekernel:
         description: '启用 Re-Kernel 驱动'
         required: false
@@ -233,8 +244,17 @@ on:
         required: false
         type: boolean
         default: true
+      clean_build:
+        description: 'Clean build（不使用 ccache 缓存）'
+        type: boolean
+        default: false
+      debug:
+        description: '启用调试模式：导出调试相关产物并显示部分调试日志'
+        required: false
+        type: boolean
+        default: false
       mirror_toolchains:
-        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时秒级跳过）'
+        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时自动跳过）'
         required: false
         type: boolean
         default: true
@@ -385,15 +405,30 @@ jobs:
           # 正常开机，只是没有容器和 NTSync。
           dn=false
           [ "${{ inputs.enable_droidspaces_ntsync }}" = "true" ] && dn=true
-          device=$(echo "$device" | jq -c --argjson dn "$dn" '.ds = $dn | .ntsync = $dn')
+          bbg=false
+          [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
+          net=false
+          [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
+          device=$(echo "$device" | jq -c \
+            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
+            '.ds = $dn
+            | .ntsync = $dn
+            | .bbg = ($bbg and (.bbg // false))
+            | .bbr = ($net and (.bbr // false))
+            | .bbr3 = ($net and (.bbr3 // false))
+            | .ttl = ($net and (.ttl // false))
+            | .ip_set = ($net and (.ip_set // false))
+            | .network_enhancement = $net')
           echo "Droidspaces/NTSync override: $dn"
+          echo "BBG override: $bbg"
+          echo "Network enhancement override: $net"
 
           # KernelSU 变体（固定默认分支：SukiSU-Nova→builtin, BakaSU→main, FinaSU→master）
           ksu_variant='${{ inputs.ksu_variant }}'
           case "$ksu_variant" in
             SukiSU-Nova)
               ksu_hash="builtin"
-              KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+              KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
               ;;
             BakaSU)
               ksu_hash="main"
@@ -426,28 +461,6 @@ jobs:
           echo "model=$model" >> "$GITHUB_OUTPUT"
           echo "model_display=$model_display" >> "$GITHUB_OUTPUT"
           echo "::endgroup::"
-
-      - name: 📊 Build plan summary
-        run: |
-          {
-            echo "## 🎯 Custom Kernel Build Plan"
-            echo ""
-            echo "| Setting | Value |"
-            echo "|---------|-------|"
-            echo "| Device | \`${{ steps.set-matrix.outputs.model_display }}\` |"
-            echo "| KernelSU | \`${{ inputs.ksu_variant }}\` @ \`${{ inputs.ksu_variant == 'SukiSU-Nova' && 'builtin' || (inputs.ksu_variant == 'FinaSU' && 'master' || 'main') }}\` |"
-            if [ "${{ inputs.ksu_variant }}" = "FinaSU" ]; then
-              echo "| FinaSU Hook | \`SUSFS Inline\` |"
-            fi
-            echo "| Re-Kernel | ${{ inputs.use_rekernel && '✅ enabled' || '❌ disabled' }} |"
-            echo "| NoMount | ${{ inputs.use_nomount && '✅ enabled' || '❌ disabled' }} |"
-            echo "| Optimization | \`${{ inputs.optimize_level }}\` |"
-            echo "| MLGO | ${{ inputs.mlgo && '✅ enabled' || '❌ disabled' }} |"
-            echo "| Droidspaces & NTSync | ${{ inputs.enable_droidspaces_ntsync && '✅ enabled' || '❌ disabled' }} |"
-            echo "| Toolchain sync | ${{ inputs.mirror_toolchains && '✅ enabled' || '❌ disabled' }} |"
-            echo "| Custom version | \`${{ inputs.custom_version || 'auto (-<android> KMI tag)' }}\` |"
-            echo "| Build timestamp | \`${{ inputs.build_timestamp || 'auto (current build time)' }}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
 
   prepare_ccache:
     name: Prepare ccache binary (download once)
@@ -662,6 +675,8 @@ jobs:
           custom_version: ${{ inputs.custom_version }}
           optimize_level: ${{ inputs.optimize_level }}
           mlgo: ${{ inputs.mlgo }}
+          clean: ${{ inputs.clean_build }}
+          debug: ${{ inputs.debug }}
           build_timestamp: ${{ inputs.build_timestamp }}
           cache_stagger: false
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -708,3 +723,12 @@ jobs:
       ksu_variant: ${{ inputs.ksu_variant }}
       build_channel: ${{ inputs.build_channel }}
       use_nomount: ${{ inputs.use_nomount || false }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      enable_droidspaces_ntsync: ${{ inputs.enable_droidspaces_ntsync || false }}
+      enable_bbg: ${{ inputs.enable_bbg || false }}
+      enable_network_enhancement: ${{ inputs.enable_network_enhancement || false }}
+      optimize_level: ${{ inputs.optimize_level }}
+      mlgo: ${{ inputs.mlgo || false }}
+      mirror_toolchains: ${{ inputs.mirror_toolchains || false }}
+      custom_version: ${{ inputs.custom_version }}
+      build_timestamp: ${{ inputs.build_timestamp }}

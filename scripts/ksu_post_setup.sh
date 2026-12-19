@@ -25,13 +25,24 @@ apply_bakasu() {
 }
 
 apply_sukisu() {
+  # @$(call git_branch) 占位符的位置随上游布局而定：
+  # 新版在 kernel/kbuild-config/version.mk，旧版在 Kbuild / Makefile。
+  # 以实际包含占位符的文件为准，避免新版布局下静默跳过。
+  local pat=$(echo "${PATTERNS[sukisu_branch]}" | base64 -d)
   local kbuild=""
-  for f in "$KSU_DIR/kernel/Kbuild" "$KSU_DIR/kernel/Makefile"; do
-    if [ -f "$f" ]; then kbuild="$f"; break; fi
+  for f in "$KSU_DIR/kernel/kbuild-config/version.mk" "$KSU_DIR/kernel/Kbuild" "$KSU_DIR/kernel/Makefile"; do
+    if [ -f "$f" ] && { grep -qF "$pat" "$f" || grep -qF "@${BRAND}" "$f"; }; then kbuild="$f"; break; fi
   done
   if [ -n "$kbuild" ]; then
-    local pat=$(echo "${PATTERNS[sukisu_branch]}" | base64 -d)
     sed -i "s/${pat}/@${BRAND}/" "$kbuild"
+    # 浅克隆场景禁止编译期触发 git fetch --unshallow，并直接固定提交计数与正式版号
+    sed -i '/fetch --unshallow/d' "$kbuild"
+    if [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
+      sed -i -E "s#^(RELEASE_COMMITS|GITHUB_COMMITS)[[:space:]]*:=.*#\1 := ${SUKISU_MAIN_COMMIT_COUNT}#" "$kbuild"
+    fi
+    if [[ "${SUKISU_RELEASE_TAG:-}" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+      sed -i -E "s#^(KSU_RELEASE_VER|KSU_GITHUB_VER)[[:space:]]*:=.*#\1 := ${SUKISU_RELEASE_TAG}#" "$kbuild"
+    fi
     local rel="${kbuild#${KSU_DIR}/}"
     git -C "$KSU_DIR" update-index --skip-worktree "$rel" 2>/dev/null || true
   fi
